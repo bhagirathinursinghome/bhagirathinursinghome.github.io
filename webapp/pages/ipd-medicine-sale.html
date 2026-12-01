@@ -41,6 +41,18 @@
                              padding:.4rem .85rem; cursor:pointer; font-size:.82rem; color:#6b7280; }
     .search-bar .clear-btn:hover { border-color:#6366f1; color:#6366f1; }
     .no-results { text-align:center; color:#9ca3af; font-size:.9rem; padding:1.5rem 0; }
+    .bulk-actions { display:flex; gap:.6rem; flex-wrap:wrap; align-items:center; margin-bottom:.9rem; }
+    .btn-outline { background:#fff; border:2px solid #6366f1; color:#6366f1; border-radius:8px;
+                   padding:.45rem 1rem; font-weight:600; cursor:pointer; font-size:.88rem; }
+    .btn-outline:hover { background:#eef2ff; }
+    .bulk-summary { display:flex; gap:.6rem; flex-wrap:wrap; margin:.75rem 0; font-size:.84rem; }
+    .bulk-summary span { padding:.3rem .7rem; border-radius:20px; font-weight:600; }
+    .pill-ok  { background:#dcfce7; color:#166534; }
+    .pill-bad { background:#fee2e2; color:#991b1b; }
+    .pill-tot { background:#e0e7ff; color:#3730a3; }
+    tr.row-bad td { background:#fef2f2; }
+    .row-err { color:#b91c1c; font-size:.78rem; }
+    .scroll-x { overflow-x:auto; max-height:420px; overflow-y:auto; }
   </style>
 </head>
 <body>
@@ -52,6 +64,7 @@
     <button class="tab-btn active" onclick="switchTab('t1',this)">📦 Patient Inden</button>
     <button class="tab-btn" onclick="switchTab('t2',this)">🏥 Ward / NH Purchase</button>
     <button class="tab-btn" onclick="switchTab('t3',this)">📋 History</button>
+    <button class="tab-btn" onclick="switchTab('t4',this)">📤 Bulk Upload</button>
   </div>
 
   <!-- ═══ TAB 1: PATIENT INDEN ═══ -->
@@ -175,9 +188,36 @@
     </div>
     <div id="histList" style="font-size:.85rem;color:#555">Select date range and click Show.</div>
   </div>
+
+  <!-- ═══ TAB 4: BULK UPLOAD (EXCEL) ═══ -->
+  <div id="t4" class="tab-panel page-card">
+    <h2 style="font-size:1rem;margin-bottom:.5rem">📤 Bulk Upload Indens from Excel</h2>
+    <div class="info-box">
+      1. Download the template &nbsp;→&nbsp; 2. Fill one row per inden / ward purchase &nbsp;→&nbsp;
+      3. Upload the file &nbsp;→&nbsp; 4. Check the preview &nbsp;→&nbsp; 5. Click <strong>Upload Valid Rows</strong>.<br>
+      <strong>Type</strong> = <code>Patient</code> (needs Admission No.) or <code>Ward</code> (Purpose optional).
+      Date formats accepted: <code>YYYY-MM-DD</code>, <code>DD/MM/YYYY</code>, <code>DD-MM-YYYY</code> or a real Excel date.
+    </div>
+    <div class="credit-note">⚠ Every row is a <strong>credit sale</strong> — stock reduces and Bhagirathi due increases, same as the single-entry forms.</div>
+
+    <div class="bulk-actions">
+      <button type="button" class="btn-outline" onclick="downloadBulkTemplate()">⬇ Download Template</button>
+      <input type="file" id="bulkFile" accept=".xlsx,.xls,.csv" onchange="handleBulkFile(this)"/>
+    </div>
+
+    <div id="bulkSummary" class="bulk-summary"></div>
+    <div id="bulkPreview" class="scroll-x"></div>
+    <div id="bulkUploadBar" class="hidden" style="margin-top:.9rem">
+      <button type="button" class="btn-primary" id="bulkUploadBtn" style="width:auto" onclick="uploadBulk()">⬆ Upload Valid Rows</button>
+      <button type="button" class="btn-outline" onclick="resetBulk()">✕ Cancel</button>
+    </div>
+    <p class="err" id="bulkErr"></p>
+    <p class="info" id="bulkOk" style="display:none"></p>
+  </div>
 </div>
 
 <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+<script src="https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js"></script>
 <script src="../assets/config.js"></script>
 <script src="../assets/page.js"></script>
 <script>
@@ -470,6 +510,224 @@
     document.getElementById('histSearchName').value  = '';
     document.getElementById('histSearchAdmNo').value = '';
     renderHistoryTable(_allHistory);
+  }
+
+  // ── BULK UPLOAD (EXCEL) ───────────────────────────────
+  let _bulkRows = [];   // parsed rows with .errors[]
+
+  function downloadBulkTemplate() {
+    const head = ['Type','Date','Inden No','Admission No','Purpose','Amount','Remark'];
+    const rows = [
+      head,
+      ['Patient', today, 'IND-001', 'ADM-0001', '', 1250.50, 'Antibiotics'],
+      ['Ward',    today, 'WARD-001', '', 'Dressing materials', 800, '']
+    ];
+    const ws = XLSX.utils.aoa_to_sheet(rows);
+    ws['!cols'] = [{wch:10},{wch:12},{wch:14},{wch:14},{wch:28},{wch:12},{wch:28}];
+    const help = XLSX.utils.aoa_to_sheet([
+      ['Column','Required','Notes'],
+      ['Type','Yes','Patient  or  Ward'],
+      ['Date','Yes','YYYY-MM-DD, DD/MM/YYYY, DD-MM-YYYY or Excel date'],
+      ['Inden No','Yes','Must be unique (not already saved, not repeated in the file)'],
+      ['Admission No','Patient rows only','Must match an existing admission exactly'],
+      ['Purpose','No (Ward rows)','Description of ward purchase; ignored for Patient rows'],
+      ['Amount','Yes','Number greater than 0'],
+      ['Remark','No','Optional']
+    ]);
+    help['!cols'] = [{wch:14},{wch:18},{wch:70}];
+    const wb = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(wb, ws, 'Indens');
+    XLSX.utils.book_append_sheet(wb, help, 'Instructions');
+    XLSX.writeFile(wb, 'ipd_medicine_bulk_template.xlsx');
+  }
+
+  function parseBulkDate(v) {
+    if (v === null || v === undefined || v === '') return null;
+    const pad = n => String(n).padStart(2,'0');
+    if (typeof v === 'number') {                       // Excel serial
+      const d = XLSX.SSF.parse_date_code(v);
+      return d ? `${d.y}-${pad(d.m)}-${pad(d.d)}` : null;
+    }
+    if (v instanceof Date) return `${v.getFullYear()}-${pad(v.getMonth()+1)}-${pad(v.getDate())}`;
+    const t = String(v).trim();
+    let m = t.match(/^(\d{4})-(\d{1,2})-(\d{1,2})$/);
+    if (m) return `${m[1]}-${pad(m[2])}-${pad(m[3])}`;
+    m = t.match(/^(\d{1,2})[\/\-.](\d{1,2})[\/\-.](\d{4})$/);
+    if (m) return `${m[3]}-${pad(m[2])}-${pad(m[1])}`;
+    return null;
+  }
+
+  function validDateStr(s) {
+    const d = new Date(s + 'T00:00:00');
+    return !isNaN(d) && d.toISOString().slice(0,10) === s;
+  }
+
+  async function handleBulkFile(input) {
+    const file = input.files[0];
+    if (!file) return;
+    const err = document.getElementById('bulkErr');
+    document.getElementById('bulkOk').style.display = 'none';
+    err.textContent = '';
+    const spinner = document.getElementById('spinner');
+    spinner.classList.remove('hidden');
+    try {
+      const wb = XLSX.read(await file.arrayBuffer(), { type:'array' });
+      const ws = wb.Sheets[wb.SheetNames[0]];
+      const raw = XLSX.utils.sheet_to_json(ws, { defval:'', raw:true });
+      if (!raw.length) throw new Error('The sheet is empty.');
+
+      // normalise header names (case / space insensitive)
+      const norm = o => { const r = {}; for (const k in o) r[k.toString().toLowerCase().replace(/[^a-z]/g,'')] = o[k]; return r; };
+      const rows = raw.map(norm);
+      if (!('type' in rows[0]) || !('indenno' in rows[0]) || !('amount' in rows[0]))
+        throw new Error('Header row not recognised. Please use the downloaded template.');
+
+      // make sure patient list is loaded (includes discharged)
+      if (!_allPatients.length) await loadActive();
+      const admMap = {};
+      _allPatients.forEach(p => { admMap[String(p.admission_no).trim().toLowerCase()] = p; });
+
+      // existing inden numbers in DB
+      const fileNos = rows.map(r => String(r.indenno||'').trim()).filter(Boolean);
+      const existing = new Set();
+      for (let i = 0; i < fileNos.length; i += 200) {
+        const { data } = await BNH_PAGE.sb.from('ipd_medicine_indens')
+          .select('inden_no').in('inden_no', fileNos.slice(i, i+200));
+        (data||[]).forEach(d => existing.add(String(d.inden_no).trim().toLowerCase()));
+      }
+
+      const seen = new Set();
+      _bulkRows = rows
+        .filter(r => Object.values(r).some(v => String(v).trim() !== ''))   // skip blank rows
+        .map((r, i) => {
+          const errors = [];
+          const typeRaw = String(r.type||'').trim().toLowerCase();
+          const type = typeRaw.startsWith('p') ? 'Patient' : typeRaw.startsWith('w') ? 'Ward' : null;
+          if (!type) errors.push('Type must be Patient or Ward');
+
+          const date = parseBulkDate(r.date);
+          if (!date || !validDateStr(date)) errors.push('Invalid date');
+
+          const indenNo = String(r.indenno||'').trim();
+          if (!indenNo) errors.push('Inden No missing');
+          else {
+            const key = indenNo.toLowerCase();
+            if (seen.has(key)) errors.push('Duplicate Inden No in file');
+            if (existing.has(key)) errors.push('Inden No already exists');
+            seen.add(key);
+          }
+
+          const amount = parseFloat(String(r.amount).replace(/,/g,''));
+          if (!(amount > 0)) errors.push('Amount must be > 0');
+
+          const admNo = String(r.admissionno||'').trim();
+          let patient = null;
+          if (type === 'Patient') {
+            if (!admNo) errors.push('Admission No missing');
+            else {
+              patient = admMap[admNo.toLowerCase()];
+              if (!patient) errors.push('Admission No not found');
+            }
+          }
+          return {
+            line: i + 2, type, date, indenNo, amount, admNo,
+            patient, purpose: String(r.purpose||'').trim(),
+            remark: String(r.remark||'').trim(), errors
+          };
+        });
+
+      renderBulkPreview();
+    } catch (ex) {
+      err.textContent = ex.message;
+      resetBulk(true);
+    } finally {
+      spinner.classList.add('hidden');
+    }
+  }
+
+  function renderBulkPreview() {
+    const good = _bulkRows.filter(r => !r.errors.length);
+    const bad  = _bulkRows.length - good.length;
+    const total = good.reduce((a,r)=>a+r.amount,0);
+    document.getElementById('bulkSummary').innerHTML =
+      `<span class="pill-tot">${_bulkRows.length} rows</span>` +
+      `<span class="pill-ok">✔ ${good.length} valid · ${fmt(total)}</span>` +
+      (bad ? `<span class="pill-bad">✖ ${bad} with errors</span>` : '');
+    document.getElementById('bulkPreview').innerHTML = `<table>
+      <thead><tr><th>#</th><th>Type</th><th>Date</th><th>Inden No.</th>
+        <th>Patient / Purpose</th><th>Adm No.</th><th class="r">Amount</th><th>Remark</th><th>Status</th></tr></thead>
+      <tbody>${_bulkRows.map(r=>`<tr class="${r.errors.length?'row-bad':''}">
+        <td>${r.line}</td><td>${r.type||'-'}</td><td>${r.date||'-'}</td><td>${r.indenNo||'-'}</td>
+        <td>${r.type==='Patient' ? (r.patient?r.patient.patient_name:'-') : (r.purpose||'Ward / NH General')}</td>
+        <td>${r.type==='Patient' ? (r.admNo||'-') : '-'}</td>
+        <td class="r">${isNaN(r.amount)?'-':fmt(r.amount)}</td><td>${r.remark||'-'}</td>
+        <td>${r.errors.length ? `<span class="row-err">${r.errors.join('; ')}</span>` : '✅ OK'}</td>
+      </tr>`).join('')}</tbody>
+    </table>`;
+    const bar = document.getElementById('bulkUploadBar');
+    bar.classList.toggle('hidden', good.length === 0);
+    document.getElementById('bulkUploadBtn').textContent = `⬆ Upload ${good.length} Valid Row${good.length===1?'':'s'}`;
+  }
+
+  function resetBulk(keepErr) {
+    _bulkRows = [];
+    document.getElementById('bulkFile').value = '';
+    document.getElementById('bulkSummary').innerHTML = '';
+    document.getElementById('bulkPreview').innerHTML = '';
+    document.getElementById('bulkUploadBar').classList.add('hidden');
+    if (!keepErr) document.getElementById('bulkErr').textContent = '';
+  }
+
+  async function uploadBulk() {
+    const good = _bulkRows.filter(r => !r.errors.length);
+    if (!good.length) return;
+    if (!confirm(`Upload ${good.length} valid row(s)? Rows with errors will be skipped.`)) return;
+    const spinner = document.getElementById('spinner');
+    const err = document.getElementById('bulkErr');
+    const ok  = document.getElementById('bulkOk');
+    err.textContent = ''; ok.style.display = 'none';
+    spinner.classList.remove('hidden');
+    let saved = 0;
+    try {
+      const CHUNK = 100;
+      for (let i = 0; i < good.length; i += CHUNK) {
+        const part = good.slice(i, i + CHUNK);
+        const ipdRows = part.map(r => BNH_PAGE.stamp({
+          admission_id: r.type==='Patient' ? r.patient.id : null,
+          admission_no: r.type==='Patient' ? r.patient.admission_no : null,
+          patient_name: r.type==='Patient' ? r.patient.patient_name : (r.purpose || 'Ward / NH General'),
+          inden_date:   r.date,
+          inden_no:     r.indenNo,
+          amount:       r.amount,
+          remark:       r.remark || null
+        }));
+        const pharmRows = part.map(r => BNH_PAGE.stamp({
+          sale_date:       r.date,
+          sale_type:       'IPD',
+          admission_no:    r.type==='Patient' ? r.patient.admission_no : null,
+          cost_price:      r.amount,
+          sale_price:      r.amount,
+          mode_of_payment: null,
+          mode_cash: 0, mode_bank: 0, mode_phonepe: 0,
+          remark: r.type==='Patient'
+            ? `IPD Inden: ${r.indenNo} – ${r.patient.patient_name}`
+            : `Ward Purchase: ${r.indenNo}${r.purpose?' – '+r.purpose:''}`
+        }));
+        const { error: e1 } = await BNH_PAGE.sb.from('ipd_medicine_indens').insert(ipdRows);
+        if (e1) throw new Error(`Rows ${i+1}–${i+part.length}: ${e1.message}`);
+        const { error: e2 } = await BNH_PAGE.sb.from('pharmacy_sales').insert(pharmRows);
+        if (e2) throw new Error(`Inden rows saved but pharmacy stock entry failed for rows ${i+1}–${i+part.length}: ${e2.message}`);
+        saved += part.length;
+      }
+      ok.style.display = 'block';
+      ok.textContent = `✅ ${saved} row(s) uploaded. Stock reduced, Bhagirathi due increased.`;
+      resetBulk(true);
+      loadWardHistory();
+    } catch (ex) {
+      err.textContent = `${ex.message}${saved ? ` (${saved} row(s) were saved before the error — re-upload the file; saved Inden Nos will be flagged as duplicates.)` : ''}`;
+    } finally {
+      spinner.classList.add('hidden');
+    }
   }
 </script>
 </body>
