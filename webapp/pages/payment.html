@@ -1342,6 +1342,7 @@ async function saveIpdMedicinePayment(){
   try{
     const fullRemark = `[V.No ${voucher}] ${remark ? remark + ' — ' : ''}${desc}`.trim();
     const pharmPayload = BNH_PAGE.stamp({
+      voucher_no: voucher,
       pay_date: date,
       supplier_name: supplierName,
       category: category,
