@@ -369,8 +369,17 @@ const TYPE_META = {
   cash: { table:'cash_vouchers', dateCol:'payment_date', amountCol:'amount', modeCol:'mode', remarkCol:'remark',
     label:r=>r.party_name||'' },
   ipd_medicine: { table:'pharmacy_supplier_payments', dateCol:'pay_date', amountCol:'amount', modeCol:'mode', remarkCol:'remark',
-    label:r=>`${r.supplier_name||''} (${r.category||'IPD'} Medicine)` }
+    label:r=>`${r.supplier_name||''} (${r.category||'IPD'} Medicine)`,
+    voucherInRemark:true }   // table has no voucher_no column; voucher is stored as "[V.No X]" in remark
 };
+// Filter a supabase query to one voucher's rows (works with or without a voucher_no column)
+function byVoucher(q, meta, voucherNo){
+  if (meta.voucherInRemark){
+    const v = String(voucherNo).replace(/[\\%_]/g, m => '\\' + m);
+    return q.ilike('remark', `%[V.No ${v}]%`);
+  }
+  return q.eq('voucher_no', voucherNo);
+}
 // DB writes payment_vouchers.type as "cash_voucher" for cash entries; point both
 // spellings at the same config.
 TYPE_META.cash_voucher = TYPE_META.cash;
@@ -1342,7 +1351,6 @@ async function saveIpdMedicinePayment(){
   try{
     const fullRemark = `[V.No ${voucher}] ${remark ? remark + ' — ' : ''}${desc}`.trim();
     const pharmPayload = BNH_PAGE.stamp({
-      voucher_no: voucher,
       pay_date: date,
       supplier_name: supplierName,
       category: category,
@@ -1530,9 +1538,9 @@ async function openEditModal(voucherNo, type){
   spin(true);
   let rows;
   try{
-    const { data, error } = await sb.from(meta.table).select('*').eq('voucher_no', voucherNo);
+    const { data, error } = await byVoucher(sb.from(meta.table).select('*'), meta, voucherNo);
     if (error) throw error;
-    rows = data || [];
+    rows = (data || []).map(r => ({ voucher_no: voucherNo, ...r }));
   } catch(ex){ spin(false); alert('Failed to load entries: ' + ex.message); return; }
   spin(false);
   if (!rows.length) { alert('No entries found for this voucher.'); return; }
@@ -1576,7 +1584,7 @@ async function syncVoucherRow(voucherNo, type){
   const meta = TYPE_META[type];
   if (!meta) return;
   try{
-    const { data: rows, error } = await sb.from(meta.table).select('*').eq('voucher_no', voucherNo);
+    const { data: rows, error } = await byVoucher(sb.from(meta.table).select('*'), meta, voucherNo);
     if (error) throw error;
     if (!rows || !rows.length){
       const { error: e2 } = await sb.from('payment_vouchers').update({
@@ -1612,7 +1620,8 @@ async function saveEntryRow(type, id, voucherNo){
   const date = document.getElementById('pmDate-'+id).value;
   const amount = parseFloat(document.getElementById('pmAmount-'+id).value || 0);
   const mode = document.getElementById('pmMode-'+id).value;
-  const remark = document.getElementById('pmRemark-'+id).value.trim() || null;
+  let remark = document.getElementById('pmRemark-'+id).value.trim() || null;
+  if (meta.voucherInRemark && !(remark||'').includes(`[V.No ${voucherNo}]`)) remark = `[V.No ${voucherNo}] ${remark||''}`.trim();
   if (!date) { errEl.textContent = 'Date is required.'; return; }
   if (!amount || amount <= 0) { errEl.textContent = 'Enter a valid amount.'; return; }
   const patch = { [meta.dateCol]: date, [meta.amountCol]: amount, [meta.modeCol]: mode, [meta.remarkCol]: remark };
@@ -1664,7 +1673,7 @@ async function deleteVoucherEntries(voucherNo, type){
       const { data: rows } = await sb.from(meta.table).select('case_no').eq('voucher_no', voucherNo);
       caseNos = [...new Set((rows||[]).map(r=>r.case_no))];
     }
-    const { error } = await sb.from(meta.table).delete().eq('voucher_no', voucherNo);
+    const { error } = await byVoucher(sb.from(meta.table).delete(), meta, voucherNo);
     if (error) throw error;
     for (const c of caseNos) await recomputeOpdReferStatus(c);
     await syncVoucherRow(voucherNo, type);
