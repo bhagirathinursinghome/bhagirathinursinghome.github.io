@@ -39,19 +39,45 @@
     .head{text-align:center;margin:.8rem 0}
     .head h2{margin:0;font-size:1.15rem}
     .cfd{font-size:.72rem;color:#475569;margin-top:.4rem}
+    /* voucher table: fixed columns, description wraps (screen + print) */
+    .vtbl{table-layout:fixed;width:100%}
+    .vtbl th,.vtbl td{white-space:normal!important;word-break:break-word;overflow-wrap:anywhere;vertical-align:top}
+    .vtbl th{overflow-wrap:normal;word-break:normal}
+    .vtbl td.r,.vtbl th.r,.vtbl td.m{white-space:nowrap!important;overflow-wrap:normal;word-break:normal}
+    .cols::after{content:"";display:block;clear:both}
+
     @page{size:A4;margin:10mm}
     @media print{
       *{-webkit-print-color-adjust:exact;print-color-adjust:exact}
       .noprint{display:none!important}
-      body{background:#fff;margin:0}
+
+      /* let the content flow naturally across as many pages as needed */
+      html,body,.page,.page-card{height:auto!important;min-height:0!important;overflow:visible!important}
+      body{display:block!important;background:#fff;margin:0}
       .page{max-width:none!important;width:100%!important;margin:0!important;padding:0!important}
       .page-card{box-shadow:none;border:none;padding:0!important;margin:0!important;max-width:none!important}
       .open input{border:none;background:transparent;padding:0}
-      .rcv-row input{border:none;background:transparent;padding:0}
-      /* keep the desktop layout in print: never collapse to a single column */
+      .rcv-row input{border:none;background:transparent;padding:0;width:80px}
+
+      /* opening / closing boxes keep 3 columns */
       .grid3{grid-template-columns:repeat(3,1fr)!important}
-      .cols{grid-template-columns:minmax(0,1fr) minmax(0,1.6fr)!important}
-      .panel,.box,table,tr,.cfd{break-inside:avoid;page-break-inside:avoid}
+
+      /* RECEIVE (left) + VOUCHERS (right), same as screen, but able to break across pages */
+      .cols{display:block!important}
+      .cols>.panel:first-child{float:left;width:34%;box-sizing:border-box;break-inside:avoid;page-break-inside:avoid}
+      .cols>.panel:last-child{margin-left:calc(34% + 1rem);overflow:visible!important;
+        -webkit-box-decoration-break:clone;box-decoration-break:clone}
+      #vchBox{overflow:visible!important}
+
+      /* tables: may break between rows, never inside a row */
+      table{break-inside:auto!important;page-break-inside:auto!important;width:100%!important;
+            display:table!important;overflow:visible!important}
+      tr,td,th{break-inside:avoid;page-break-inside:avoid}
+      thead{display:table-header-group}   /* header repeats on every page */
+      tfoot{display:table-row-group}      /* totals print once, at the end */
+
+      /* small blocks stay whole */
+      .box,.keep{break-inside:avoid;page-break-inside:avoid}
       .sec{break-after:avoid;page-break-after:avoid}
     }
   </style>
@@ -117,11 +143,13 @@
     </div>
 
     <!-- 4. CLOSING -->
+    <div class="keep">
     <div class="sec">CLOSING BALANCE</div>
     <div class="grid3">
       <div class="box close"><div class="l">CLOSING CASH BALANCE</div><div class="v" id="cCash"></div></div>
       <div class="box close"><div class="l">CLOSING PHONEPE BALANCE</div><div class="v" id="cPp"></div></div>
       <div class="box close"><div class="l">CLOSING BANK BALANCE</div><div class="v" id="cBank"></div></div>
+    </div>
     </div>
 
     <div class="form-row noprint" style="margin-top:1rem">
@@ -260,9 +288,9 @@ function recalc(){
 
   // vouchers
   const tot = c.v.cash + c.v.bank + c.v.phonepe;
-  $('vchBox').innerHTML = `<table class="vtbl"><thead><tr><th>VOUCHER NO</th><th>CATEGORY</th><th>DESCRIPTION</th><th class="r">AMOUNT</th><th>MODE</th></tr></thead><tbody>${
+  $('vchBox').innerHTML = `<table class="vtbl"><colgroup><col style="width:17%"><col style="width:17%"><col><col style="width:17%"><col style="width:14%"></colgroup><thead><tr><th>VOUCHER NO</th><th>CATEGORY</th><th>DESCRIPTION</th><th class="r">AMOUNT</th><th>MODE</th></tr></thead><tbody>${
     D.vouchers.length ? D.vouchers.map(r=>`<tr><td><b>${esc(r.voucher_no)}</b></td><td>${esc(TYPE_LABEL[r.type]||r.type||'')}</td>
-      <td>${esc([r.party_name,r.description].filter(Boolean).join(' — '))}</td><td class="r">${fmt(r.amount)}</td><td>${esc((r.mode||'').toUpperCase())}</td></tr>`).join('')
+      <td>${esc([r.party_name,r.description].filter(Boolean).join(' — '))}</td><td class="r">${fmt(r.amount)}</td><td class="m">${esc((r.mode||'').toUpperCase())}</td></tr>`).join('')
       : '<tr><td colspan="5" style="color:#888">No vouchers on this date.</td></tr>'
   }</tbody><tfoot>
     <tr><td colspan="3">TOTAL CASH VOUCHER</td><td class="r" colspan="2">${fmt(c.v.cash)}</td></tr>
